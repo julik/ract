@@ -481,7 +481,7 @@ end of the block, so nobody is left behind:
 numbers = Ract.make(:chan)
 
 Ract.context(timeout: 5) do |ctx|
-  4.times { Ract.go { 1.step { |n| ctx.send(numbers, n) } } }
+  4.times { Ract.go { 1.step { |n| ctx.put(numbers, n) } } }
 
   ctx.each(numbers).find { |n| n > 100 }
 end
@@ -489,7 +489,7 @@ end
 
 | | |
 |---|---|
-| `ctx.take(ch)`, `ctx.receive(ch)`, `ctx.each(ch)`, `ctx.send(ch, value)`, `ctx.sleep(2)` | wait, and raise when the context ends |
+| `ctx.take(ch)`, `ctx.receive(ch)`, `ctx.each(ch)`, `ctx.put(ch, value)`, `ctx.sleep(2)` | wait, and raise when the context ends |
 | `ctx.check` | raises when the context ended. For a loop that computes |
 | `ctx.canceled?`, `ctx.error`, `ctx.cause` | tell, and do not raise |
 | `ctx.done` | a chan that closes at the end, for `Ract.select(jobs, ctx.done)` |

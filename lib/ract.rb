@@ -32,7 +32,7 @@ module Ract
 
   class << self
     # Wraps the work of each `async def`. The Railtie sets it.
-    attr_writer :context
+    attr_writer :async_wrapper
 
     # Runs the block in parallel, in a Ractor, with a frozen copy of what it reads.
     def go(&block)
@@ -75,7 +75,7 @@ module Ract
     # @api private
     # Runs the block in a Thread. Every `async def` method calls it.
     def background(&work)
-      work = @context.call(work) if Ractor.main? && @context
+      work = @async_wrapper.call(work) if Ractor.main? && @async_wrapper
 
       Task.new(Thread.new { Scope.settle(&work) })
     end

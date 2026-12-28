@@ -134,7 +134,7 @@ module Ract
 
     def [](key) = @values[key]
 
-    # Like chan.take, chan.receive, chan.each and chan <<, but these raise when the context ends.
+    # Like chan.take, chan.receive and chan.each, and `put` for chan <<. These raise when the context ends.
     def take(chan) = receive(chan).first
 
     def receive(chan)
@@ -155,7 +155,7 @@ module Ract
       self
     end
 
-    def send(chan, value)
+    def put(chan, value)
       check
       check if Ract.select([chan, value], @done).chan.equal?(@done)
 

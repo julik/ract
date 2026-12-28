@@ -92,7 +92,7 @@ RSpec.describe Ract::Context do
     it 'is one limit for a whole loop, and not for each turn' do
       ticks = chan
       feeder = Ract.context
-      Ract.go { 1.step { feeder.sleep(0.02).send(ticks, true) } }
+      Ract.go { 1.step { feeder.sleep(0.02).put(ticks, true) } }
       context = Ract.context(timeout: 0.2)
 
       expect(seconds { context.each(ticks) { nil } rescue nil }).to be_between(0.19, 1)
@@ -197,7 +197,7 @@ RSpec.describe Ract::Context do
   describe 'chans' do
     it 'takes, receives, sends and yields as they do' do
       ch = chan(3)
-      root.send(ch, 1).send(ch, nil).send(ch, 3)
+      root.put(ch, 1).put(ch, nil).put(ch, 3)
       expect(root.take(ch)).to eq(1)
       ch.close
 
@@ -207,7 +207,7 @@ RSpec.describe Ract::Context do
 
     it 'stops the ones that wait' do
       full = chan
-      works = [-> { root.take(chan) }, -> { root.send(full, 1) }, -> { root.sleep(60) },
+      works = [-> { root.take(chan) }, -> { root.put(full, 1) }, -> { root.sleep(60) },
                -> { root.each(chan) { nil } },]
       threads = works.map { |work| Thread.new { work.call rescue $! } }
       threads.each { |thread| eventually? { thread.status == 'sleep' } }
@@ -228,7 +228,7 @@ RSpec.describe Ract::Context do
     it 'frees the producers when the consumer leaves' do
       ch = chan
       tasks = Ract.context do |context|
-        started = 3.times.map { Ract.go { 1.step { |n| context.send(ch, n) } } }
+        started = 3.times.map { Ract.go { 1.step { |n| context.put(ch, n) } } }
         3.times { ch.take }
         started
       end

@@ -3,7 +3,7 @@
 module Ract
   # Carries the request into an `async def`: Current attributes, time zone and
   # locale. Gives the database connection back when the work ends.
-  module RailsContext
+  module RailsState
     def self.call(work)
       attributes = current_attributes
       zone = Time.zone
@@ -31,6 +31,6 @@ module Ract
   end
 
   class Railtie < ::Rails::Railtie
-    initializer('ract.context') { Ract.context = RailsContext }
+    initializer('ract.async') { Ract.async_wrapper = RailsState }
   end
 end

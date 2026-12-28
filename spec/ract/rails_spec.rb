@@ -16,7 +16,7 @@ RSpec.describe 'Rails' do
   end
 
   after(:all) do
-    Ract.context = nil
+    Ract.async_wrapper = nil
     ActiveRecord::Base.remove_connection
     FileUtils.remove_entry(@folder)
   end
