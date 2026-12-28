@@ -28,7 +28,11 @@ module Ract
 
     def take(chan, &) = add(chan, [:take], &)
 
-    def send(chan, value, &) = add(chan, [:send, value], &)
+    def send(chan, value, &)
+      raise ArgumentError, 'select: only the context closes its done chan' if chan.is_a?(Context::Done)
+
+      add(chan, [:send, value], &)
+    end
 
     def after(seconds, &block)
       @options[:after] = seconds

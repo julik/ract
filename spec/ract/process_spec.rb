@@ -6,7 +6,7 @@ RSpec.describe 'the process' do
   end
 
   it 'has a version for each error under Ract::Error' do
-    expect([Ract::Closed, Ract::IsolationError, Ract::TimeoutError]).to all(be < Ract::Error)
+    expect([Ract::Closed, Ract::IsolationError, Ract::TimeoutError, Ract::Canceled]).to all(be < Ract::Error)
   end
 
   it 'leaves in silence with work still running' do

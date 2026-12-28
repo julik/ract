@@ -65,6 +65,9 @@ column of yours with the same name wins. In a gem, prefer `include Ract::Async`,
   - [Limit how many run together](#limit-how-many-run-together)
   - [Wait group and chan together](#wait-group-and-chan-together)
 - [Select](#select)
+- [Contexts](#contexts)
+  - [Work that knows nothing of contexts](#work-that-knows-nothing-of-contexts)
+  - [Contexts inside contexts](#contexts-inside-contexts)
 - [Rails](#rails)
   - [A page with many slow sources](#a-page-with-many-slow-sources)
   - [Waveforms on every core](#waveforms-on-every-core)
@@ -238,7 +241,8 @@ end
 
 - The error also goes to stderr at once, as with a Ruby thread, so you see it even when nobody calls `value`.
   `Thread.report_on_exception = false` turns the message off.
-- `Ract.all(tasks, timeout: 5)` and `task.value(timeout: 5)` raise `Ract::TimeoutError`. The work itself goes on.
+- `Ract.all(tasks, timeout: 5)` and `task.value(timeout: 5)` raise `Ract::TimeoutError`. The work itself goes on:
+  to stop it too, use a [context](#contexts).
 
 `defer` runs at the end of the `go` or of the `async def`, even after an error. The last one runs first:
 
@@ -467,6 +471,72 @@ end
 | Send | `Ract.select([out, 7])`, `in [^out, :sent]` | `on.send(out, 7) { ... }` |
 | Do not wait | `default: true`, `in :default` | `on.default { ... }` |
 | Closed chan | `in { chan: ^jobs, ok: false }` | `on.take(jobs) { \|job, ok\| ... }` |
+
+## Contexts
+
+A context tells many tasks to stop: after a time, or when someone calls `cancel`. With a block, it is canceled at the
+end of the block, so nobody is left behind:
+
+```ruby
+numbers = Ract.make(:chan)
+
+Ract.context(timeout: 5) do |ctx|
+  4.times { Ract.go { 1.step { |n| ctx.send(numbers, n) } } }
+
+  ctx.each(numbers).find { |n| n > 100 }
+end
+```
+
+| | |
+|---|---|
+| `ctx.take(ch)`, `ctx.receive(ch)`, `ctx.each(ch)`, `ctx.send(ch, value)`, `ctx.sleep(2)` | wait, and raise when the context ends |
+| `ctx.check` | raises when the context ended. For a loop that computes |
+| `ctx.canceled?`, `ctx.error`, `ctx.cause` | tell, and do not raise |
+| `ctx.done` | a chan that closes at the end, for `Ract.select(jobs, ctx.done)` |
+| `ctx.deadline`, `ctx.remaining` | when it ends, and how many seconds are left |
+
+It raises `Ract::Canceled`, or `Ract::DeadlineExceeded`, which is a `Ract::TimeoutError`. The `cause` of the error says why:
+
+```ruby
+ctx.cancel(UserLeft.new('closed the tab'))
+
+begin
+  ctx.check
+rescue Ract::Canceled => e
+  e.cause # #<UserLeft: closed the tab>
+end
+```
+
+The work has to ask: a `go` block that never uses the context does not stop.
+
+### Work that knows nothing of contexts
+
+`run` interrupts a block when the context ends. `on_cancel` runs one:
+
+```ruby
+page = ctx.run { Net::HTTP.get(uri) }
+
+hook = ctx.on_cancel { upload.abort }
+hook.stop # true if it will not run anymore
+```
+
+`run` works as `Timeout.timeout` does: the error can come at any line of the block. Use it around one request, and not
+around code that must finish what it started.
+
+### Contexts inside contexts
+
+`with` makes a context that ends with its parent, or before:
+
+```ruby
+Ract.context(timeout: 30, values: { request_id: 'a1' }) do |ctx|
+  ctx.with(timeout: 2, cause: BankSlow.new) { |bank| bank.run { score(customer) } }
+
+  audit = ctx.detach # the same values, and it goes on when ctx ends
+  Ract.go { log(audit[:request_id]) }
+end
+```
+
+To stop at a signal: `trap('TERM') { Thread.new { ctx.cancel } }`.
 
 ## Rails
 
@@ -780,6 +850,11 @@ wg.wait
 | `wg.Go(f)`, `Add`, `Done`, `Wait` | `wg.go { ... }`, `wg.add`, `wg.done`, `wg.wait` |
 | `defer f()` | `defer { ... }` |
 | `select` | `Ract.select` |
+| `context.WithCancel`, `WithTimeout`, `WithDeadline`, `WithValue` | `ctx.with`, `ctx.with(timeout: 5)`, `(deadline: time)`, `(values: { user: 1 })` |
+| `defer cancel()` | the end of the block of `with` |
+| `cancel(cause)`, `context.Cause(ctx)`, `ctx.Err()` | `ctx.cancel(error)`, `ctx.cause`, `ctx.error` |
+| `case <-ctx.Done():` | `ctx.take(ch)`, or `ctx.done` in a `Ract.select` |
+| `context.AfterFunc`, `context.WithoutCancel` | `ctx.on_cancel { ... }`, `ctx.detach` |
 
 ## Good to know
 
