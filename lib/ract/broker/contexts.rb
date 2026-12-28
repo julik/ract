@@ -4,24 +4,24 @@ module Ract
   module Broker
     # The contexts of the server. Each one belongs to a chan, its `done`, and has the same id.
     module Contexts
-      Context = Struct.new(:id, :parent, :children, :timer, :cause, :watchers, :outcome)
-
-      def self.now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Context = Struct.new(:id, :parent, :children, :ends_at, :timer, :cause, :watchers, :outcome)
 
       private
 
-      def make_context(port, id, parent_id, deadline, cause)
+      # Answers with the time when it ends, or nil, and whether a test stopped the clock.
+      def make_context(port, id, parent_id, timeout, cause)
         parent = @contexts[parent_id]
-        context = @contexts[id] = Context.new(id, parent, {}, nil, cause, [], nil)
+        own = timeout && (@clock.now + timeout)
+        context = @contexts[id] = Context.new(id, parent, {}, [own, parent&.ends_at].compact.min, nil, cause, [], nil)
 
-        if parent&.outcome
-          finish_context(context, parent.outcome)
-        else
-          parent.children[id] = context if parent
-          context.timer = @timers.add(deadline, id) if deadline
-        end
+        parent&.outcome ? finish_context(context, parent.outcome) : follow(context, own)
+        answer(port, [context.ends_at, !@clock.stopped.nil?])
+      end
 
-        answer(port, :ok)
+      # The parent already has the timer when it ends first.
+      def follow(context, own)
+        context.parent.children[context.id] = context if context.parent
+        context.timer = @timers.add(own, context) if own && own == context.ends_at
       end
 
       def cancel_context(port, id, cause)
@@ -37,13 +37,6 @@ module Ract
         answer(port, [context.outcome])
       end
 
-      def expire
-        while (id = @timers.shift(Contexts.now))
-          context = @contexts[id]
-          finish_context(context, [:deadline, context.cause])
-        end
-      end
-
       def finish_context(context, outcome)
         return if context.outcome
 
@@ -57,35 +50,6 @@ module Ract
       def leave(context)
         @timers.delete(context.timer) if context.timer
         context.parent&.children&.delete(context.id)
-      end
-
-      # What has to happen, and when: the closest first.
-      class Timers
-        def initialize = @list = []
-
-        def add(time, id)
-          timer = [time, id]
-          @list.insert(position(timer), timer)
-
-          timer
-        end
-
-        def delete(timer)
-          index = position(timer)
-
-          @list.delete_at(index) if @list[index] == timer
-        end
-
-        # Seconds until the next one, or nil.
-        def pause(now) = @list.empty? ? nil : [@list.first.first - now, 0].max
-
-        def shift(now)
-          @list.shift.last if @list.first && @list.first.first <= now
-        end
-
-        private
-
-        def position(timer) = @list.bsearch_index { |other| (other <=> timer) >= 0 } || @list.size
       end
     end
   end

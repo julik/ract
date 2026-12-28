@@ -48,10 +48,9 @@ module Ract
       # Waits for the first case that is ready. A case is [:take, id] or [:send, id, value].
       def select(broker, cases, after: nil, default: false)
         port = Ractor::Port.new
-        post(broker, port, :select, cases, !default)
+        post(broker, port, :select, cases, !default, after)
 
-        answer = after ? port.receive(timeout: [after, 0].max) : port.receive
-        answer ||= cancel(broker, port)
+        answer = port.receive
         finished = true
 
         check(answer)
@@ -94,11 +93,6 @@ module Ract
 
         action, id = cases[index]
         notify(broker, nil, :give_back, id, value) if action == :take
-      end
-
-      def cancel(broker, port)
-        post(broker, port, :cancel)
-        port.receive
       end
 
       def post(broker, *message)

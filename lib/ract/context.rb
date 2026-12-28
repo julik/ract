@@ -82,11 +82,10 @@ module Ract
     def initialize(parent: nil, timeout: nil, deadline: nil, cause: nil, values: {})
       check_options(timeout, deadline, cause)
 
-      own = monotonic(timeout, deadline)
-      @ends_at = [own, parent&.ends_at].compact.min
+      timeout ||= deadline && (deadline - Time.now)
       @values = Isolate.copy((parent&.values || {}).merge(values), 'the values')
       @done = Done.new(parent&.done)
-      Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, (own if own == @ends_at), cause)
+      @ends_at, @fake = Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, timeout, cause)
 
       freeze
     end
@@ -193,17 +192,12 @@ module Ract
 
     protected
 
-    attr_reader :ends_at, :values
+    attr_reader :values
 
     private
 
-    def now = Broker::Contexts.now
-
-    def monotonic(timeout, deadline)
-      return now + timeout if timeout
-
-      now + (deadline - Time.now) if deadline
-    end
+    # Only the broker knows the time of a clock that a test moves
+    def now = @fake ? Broker.ask(@done.broker, :time) : Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def outcome
       Outcomes.here.of(self) do
