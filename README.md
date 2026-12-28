@@ -68,6 +68,7 @@ column of yours with the same name wins. In a gem, prefer `include Ract::Async`,
 - [Contexts](#contexts)
   - [Work that knows nothing of contexts](#work-that-knows-nothing-of-contexts)
   - [Contexts inside contexts](#contexts-inside-contexts)
+- [Testing](#testing)
 - [Rails](#rails)
   - [A page with many slow sources](#a-page-with-many-slow-sources)
   - [Waveforms on every core](#waveforms-on-every-core)
@@ -537,6 +538,33 @@ end
 ```
 
 To stop at a signal: `trap('TERM') { Thread.new { ctx.cancel } }`.
+
+## Testing
+
+`require 'ract/testing/rspec'` or `require 'ract/testing/minitest'`. A test of one hour takes no time:
+
+```ruby
+freeze_clock do |clock|
+  task = Ract.go { ctx.sleep(3600) && :up }
+
+  clock.wait_for_sleepers.advance(3600)
+  task.value # :up
+end
+```
+
+| | RSpec | Minitest |
+|---|---|---|
+| Stop and move the time | `freeze_clock { \|clock\| clock.advance(5) }` | the same |
+| Take, or fail after a second | `take_within(chan)` | the same |
+| How a context ended | `expect(ctx).to have_been_canceled.because(UserLeft)` | `assert_canceled ctx, cause: UserLeft` |
+| | `expect(ctx).to have_exceeded_its_deadline` | `assert_deadline_exceeded ctx` |
+| No task left behind | `expect { import.run }.not_to leak_tasks` | `assert_no_leaks { import.run }` |
+
+- The frozen clock moves contexts, `ctx.sleep` and `Ract.select(after:)`. `task.value(timeout:)` and the rest of Ruby keep the
+  real time.
+- `wait_for_sleepers` waits until the task really sleeps. Without it, the time can move too early.
+- There is one clock for the process: do not freeze it in tests that run in parallel threads.
+- A `go` block that calls a method of the test copies the test itself, which fails. Call your classes in it.
 
 ## Rails
 
