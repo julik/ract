@@ -121,6 +121,20 @@ RSpec.describe Ract::Context do
       expect([root.deadline, root.remaining]).to eq([nil, nil])
     end
 
+    it 'accepts a time that never comes, and stays in use' do
+      contexts = [Float::INFINITY, 1e30].map { |timeout| Ract.context(timeout:) }
+
+      expect(contexts.map(&:canceled?)).to eq([false, false])
+      expect(contexts.each(&:cancel)).to all(be_canceled)
+    end
+
+    it 'refuses what is not a time' do
+      ['5', Float::NAN, :soon].each do |timeout|
+        expect { Ract.context(timeout:) }.to raise_error(ArgumentError, /the timeout must be a number of seconds/)
+      end
+      expect { Ract.context(deadline: 5) }.to raise_error(ArgumentError, /the deadline must be a Time, got Integer/)
+    end
+
     it 'refuses options that do not go together' do
       expect { Ract.context(timeout: 1, deadline: Time.now) }.to raise_error(ArgumentError, /not both/)
       expect { Ract.context(cause: IOError.new) }.to raise_error(ArgumentError, /a cause needs/)
@@ -345,6 +359,29 @@ RSpec.describe Ract::Context do
     RUBY
 
     expect(output).to eq('SIGTERM')
+  end
+
+  it 'says why before it closes done, also to the ones below' do
+    server = Ract::Broker::Server.new
+    port = Ractor::Port.new
+    ask = ->(action, *args) { server.__send__(action, port, *args) && nil }
+    3.times { ask.call(:make_chan, 0) }
+    ask.call(:make_context, 1, nil, nil, nil)
+    ask.call(:make_context, 2, 1, nil, nil)
+    ask.call(:watch, 2)
+    ask.call(:select, [[:take, 1]], true)
+    6.times { port.receive }
+    ask.call(:cancel_context, 1, nil)
+
+    expect(2.times.map { port.receive }).to eq([[:canceled, nil], [0, nil, false]])
+  end
+
+  it 'survives a very deep one' do
+    deepest = root.with
+    12_000.times { deepest = deepest.with }
+    root.cancel
+
+    expect(deepest).to be_canceled
   end
 
   it 'leaves nothing in the broker' do

@@ -212,7 +212,22 @@ module Ract
       raise ArgumentError, 'context: use timeout or deadline, not both' if timeout && deadline
       raise ArgumentError, 'context: a cause needs a timeout or a deadline' if cause && !timeout && !deadline
 
+      check_deadline(deadline) if deadline
+      check_timeout(timeout) if timeout
+
       check_cause(cause)
+    end
+
+    def check_deadline(deadline)
+      return if deadline.is_a?(Time)
+
+      raise ArgumentError, "context: the deadline must be a Time, got #{deadline.class}"
+    end
+
+    def check_timeout(timeout)
+      return if timeout.is_a?(Numeric) && timeout.real? && !timeout.to_f.nan?
+
+      raise ArgumentError, "context: the timeout must be a number of seconds, got #{timeout.inspect}"
     end
 
     def check_cause(cause)

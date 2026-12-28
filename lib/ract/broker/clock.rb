@@ -52,11 +52,14 @@ module Ract
 
     # How the server keeps the time.
     module Timekeeping
+      # `receive` refuses a timeout too large for a Time, so a far one takes many turns
+      LONGEST = 3600 # seconds
+
       private
 
       # Seconds until the next timer. A clock that stopped waits for a message.
       def pause
-        [@timers.next_time - @clock.now, 0].max if @timers.next_time && !@clock.stopped
+        (@timers.next_time - @clock.now).clamp(0, LONGEST) if @timers.next_time && !@clock.stopped
       end
 
       def expire(now)
