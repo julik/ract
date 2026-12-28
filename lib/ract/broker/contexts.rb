@@ -4,15 +4,15 @@ module Ract
   module Broker
     # The contexts of the server. Each one belongs to a chan, its `done`, and has the same id.
     module Contexts
-      Context = Struct.new(:id, :parent, :children, :timer, :cause, :watchers, :outcome)
+      Context = Struct.new(:id, :parent, :children, :timer, :why, :watchers, :outcome)
 
       def self.now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       private
 
-      def make_context(port, id, parent_id, deadline, cause)
+      def make_context(port, id, parent_id, deadline = nil, *why)
         parent = @contexts[parent_id]
-        context = @contexts[id] = Context.new(id, parent, {}, nil, cause, [], nil)
+        context = @contexts[id] = Context.new(id, parent, {}, nil, why, [], nil)
 
         if parent&.outcome
           finish_context(context, parent.outcome)
@@ -40,7 +40,7 @@ module Ract
       def expire
         while (id = @timers.shift(Contexts.now))
           context = @contexts[id]
-          finish_context(context, [:deadline, context.cause])
+          finish_context(context, [:deadline, *context.why])
         end
       end
 

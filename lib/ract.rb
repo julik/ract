@@ -10,6 +10,8 @@ require 'ract/broker/contexts'
 require 'ract/broker/server'
 require 'ract/chan'
 require 'ract/context'
+require 'ract/context/layer'
+require 'ract/context/layers'
 require 'ract/wait_group'
 require 'ract/select'
 require 'ract/async'
@@ -62,7 +64,7 @@ module Ract
 
     # Tells tasks when to stop: context(timeout: 5), context(deadline: time), or call its cancel.
     # With a block, cancels it at the end of the block.
-    def context(**, &) = Context.open(**, &)
+    def context(...) = Context.open(...)
 
     # Waits for the first chan that is ready. With a block, each case has its own
     # block. Without one, returns the case for a case/in.
