@@ -532,30 +532,51 @@ around code that must finish what it started.
 ctx.using(upload, stop: :abort) { |upload| upload.finish }
 ```
 
-To use it everywhere, write a driver:
+To use it everywhere, write a driver. Patron 1.4 asks the context itself, so it only has to be handed over:
 
 ```ruby
 class PatronDriver < Ract::Context::Driver
   drives Patron::Session
 
   def around
-    before = resource.timeout
-    resource.timeout = [before, context.remaining].compact.min
+    before = resource.cancellation
+    resource.cancellation = context
     yield
   ensure
-    resource.timeout = before
+    resource.cancellation = before
   end
 
-  def stop = resource.interrupt
-  def errors = [Patron::Aborted, Patron::TimeoutError]
+  def errors = [Patron::Aborted]
 end
 
 ctx.using(session) { |http| http.get('/score') }
 ```
 
+A session cannot get another context in the middle of a request. For a shorter limit inside a stream, use
+`c.using(session, stop: :interrupt)`.
+
+Something that does not ask needs a `stop`:
+
+```ruby
+class SQLiteDriver < Ract::Context::Driver
+  drives SQLite3::Database
+
+  def around
+    resource.statement_timeout = (context.remaining * 1000).to_i + 1 if context.remaining
+    yield
+  ensure
+    resource.statement_timeout = 0
+  end
+
+  def stop = resource.interrupt
+  def errors = [SQLite3::InterruptException]
+end
+```
+
 Everything is optional. `stop` runs in another thread when the context ends, for any reason, and again every 50 ms until
-the block returns: a resource may forget a stop that came too early. `errors` are what the resource raises when it was
-stopped, and become the error of the context.
+the block returns: a resource may forget a stop that came too early. SQLite only hears it between two rows, so the
+deadline also goes to its own timeout. `errors` are what the resource raises when it was stopped, and become the error of
+the context.
 
 ### Contexts inside contexts
 
