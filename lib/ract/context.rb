@@ -91,12 +91,9 @@ module Ract
     end
 
     def initialize(parent, layers)
-      timer = closest(parent, layers)
-
-      @ends_at = timer ? timer.first : parent&.ends_at
       @values = Isolate.copy(layers.map(&:values).reduce(parent&.values || {}, :merge), 'the values')
       @done = Done.new(parent&.done)
-      Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, *(timer || [nil, nil, nil]))
+      @ends_at, @fake = Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, *closest(parent, layers))
 
       freeze
     end
@@ -209,21 +206,18 @@ module Ract
 
     protected
 
-    attr_reader :ends_at, :values
+    attr_reader :values
 
     private
 
-    def now = Broker::Contexts.now
+    # Only the broker knows the time of a clock that a test moves
+    def now = @fake ? Broker.ask(@done.broker, :time) : Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-    # When, after how many seconds, and why. Nil when the parent ends sooner.
+    # The shortest limit, in seconds, and why.
     def closest(parent, layers)
-      timers = layers.filter_map do |layer|
-        seconds = layer.limit(parent)
-        [now + seconds, seconds, layer.cause] if seconds
-      end
-      timer = timers.min_by(&:first)
+      limits = layers.filter_map { |layer| layer.limit(parent)&.then { |seconds| [seconds, layer.cause] } }
 
-      timer unless timer && parent&.ends_at&.<=(timer.first)
+      limits.min_by(&:first) || [nil, nil]
     end
 
     def wrap(layer, &)
@@ -245,7 +239,7 @@ module Ract
     rescue *layer.errors => e
       raise if ENDINGS.include?(e.class)
 
-      ended_too?
+      wait_for_the_end
       check
       raise
     end
@@ -269,8 +263,14 @@ module Ract
       end
     end
 
-    # A resource that got our limit can be a bit faster than we are.
-    def ended_too? = remaining&.<(AGAIN) && Ract.select(@done, after: AGAIN)
+    # A resource that got our limit can be a bit faster than we are. Waits in real time, for a clock that a test holds
+    # would never get there.
+    def wait_for_the_end
+      return unless remaining&.<(AGAIN)
+
+      tries = (AGAIN / 0.001).to_i
+      tries.times { canceled? ? break : Kernel.sleep(0.001) }
+    end
 
     # Thread.handle_interrupt passes an argument to its block
     def masked(timing)

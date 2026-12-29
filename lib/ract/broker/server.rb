@@ -5,16 +5,18 @@ module Ract
     # The side that answers, inside the Ractor.
     class Server
       include Contexts
+      include Timekeeping
 
       Chan = Struct.new(:limit, :buffer, :takers, :senders, :closed)
       Group = Struct.new(:running, :failure, :waiters)
-      Request = Struct.new(:port, :waiters)
+      Request = Struct.new(:port, :waiters, :timer)
       Waiter = Struct.new(:request, :index, :queue, :value)
 
       def initialize
         @items = {}
         @contexts = {}
-        @timers = Contexts::Timers.new
+        @clock = Clock.new
+        @timers = Timers.new
         @requests = {}.compare_by_identity
         @last_id = 0
       end
@@ -23,8 +25,8 @@ module Ract
         inbox = Ractor.current.default_port
 
         loop do
-          message = inbox.receive(timeout: @timers.pause(Contexts.now))
-          expire
+          message = inbox.receive(timeout: pause)
+          expire(@clock.now)
           next unless message
 
           port, action, *args = message
@@ -88,7 +90,8 @@ module Ract
         end
       end
 
-      def select(port, cases, wait)
+      # With `after`, gives up after that many seconds.
+      def select(port, cases, wait, after = nil)
         order = cases.each_with_index.to_a.shuffle
 
         order.each do |(action, id, value), index|
@@ -100,11 +103,12 @@ module Ract
           return delivered
         end
 
-        wait ? enqueue(port, cases) : answer(port, :default)
+        wait ? enqueue(port, cases, after) : answer(port, :default)
       end
 
-      def enqueue(port, cases)
+      def enqueue(port, cases, after)
         request = @requests[port] = Request.new(port, [])
+        request.timer = @timers.add(@clock.now + after, request) if after
 
         cases.each_with_index do |(action, id, value), index|
           queue = action == :take ? @items[id].takers : @items[id].senders
@@ -173,6 +177,7 @@ module Ract
 
       def forget(request)
         @requests.delete(request.port)
+        @timers.delete(request.timer) if request.timer
         request.waiters.each { |waiter| waiter.queue.delete(waiter) }
       end
 

@@ -396,12 +396,12 @@ RSpec.describe Ract::Context do
     server = Ract::Broker::Server.new
     ask = ->(action, *args) { server.__send__(action, Ractor::Port.new, *args) }
     2.times { ask.call(:make_chan, 0) }
-    ask.call(:make_context, 1, nil, 600, nil)
+    ask.call(:make_context, 1, nil, 3600, nil)
     ask.call(:make_context, 2, 1, 60, nil)
     contexts, timers = [:@contexts, :@timers].map { server.instance_variable_get(it) }
 
     expect { ask.call(:cancel_context, 2, nil) }.to change { contexts[1].children.size }.from(1).to(0)
-    expect { ask.call(:free, 1) }.to change { timers.pause(0) }.from(600).to(nil)
+    expect { ask.call(:free, 1) }.to change { timers.count { true } }.from(1).to(0)
     expect { ask.call(:free, 2) }.to change(contexts, :size).from(1).to(0)
   end
 

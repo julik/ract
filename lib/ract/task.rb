@@ -16,6 +16,13 @@ module Ract
       status == :ok ? result : raise(result)
     end
 
+    # Whether the work ended, with a value or an error. Waits for it up to `within` seconds.
+    def finished?(within: 0)
+      return true if @result
+
+      !(@runner.is_a?(Ractor) ? wait_ractor(within) : @runner.join(within)).nil?
+    end
+
     def inspect
       "#<#{self.class} #{@runner.is_a?(Ractor) ? 'go' : 'async'}>"
     end
@@ -30,9 +37,7 @@ module Ract
     end
 
     def wait(timeout)
-      finished = @runner.is_a?(Ractor) ? wait_ractor(timeout) : @runner.join(timeout)
-
-      raise TimeoutError, "not ready after #{timeout}s" unless finished
+      raise TimeoutError, "not ready after #{timeout}s" unless finished?(within: timeout)
     end
 
     def wait_ractor(timeout)
