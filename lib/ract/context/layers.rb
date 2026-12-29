@@ -59,10 +59,10 @@ module Ract
 
     # Teaches contexts to stop one kind of resource. `drives` makes ctx.using find it.
     #
-    #   class PatronDriver < Ract::Context::Driver
-    #     drives Patron::Session
+    #   class UploadDriver < Ract::Context::Driver
+    #     drives Upload
     #
-    #     def stop = resource.interrupt
+    #     def stop = resource.abort
     #   end
     class Driver < Layer
       @known = {}.freeze
