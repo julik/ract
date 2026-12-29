@@ -66,7 +66,7 @@ module Ract
         while (timer = @timers.shift(now))
           case timer.target
           in Server::Request => request then forget(request) && answer(request.port, :timeout)
-          in Contexts::Context => context then finish_context(context, [:deadline, context.cause])
+          in Contexts::Context => context then finish_context(context, [:deadline, context.cause, context.limit])
           end
         end
       end

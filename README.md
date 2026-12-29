@@ -524,6 +524,39 @@ hook.stop # true if it will not run anymore
 `run` works as `Timeout.timeout` does: the error can come at any line of the block. Use it around one request, and not
 around code that must finish what it started.
 
+### Resources
+
+`using` stops a resource in its own way, which is safer than an interrupt. For one time, name the method that stops it:
+
+```ruby
+ctx.using(upload, stop: :abort) { |upload| upload.finish }
+```
+
+To use it everywhere, write a driver:
+
+```ruby
+class PatronDriver < Ract::Context::Driver
+  drives Patron::Session
+
+  def around
+    before = resource.timeout
+    resource.timeout = [before, context.remaining].compact.min
+    yield
+  ensure
+    resource.timeout = before
+  end
+
+  def stop = resource.interrupt
+  def errors = [Patron::Aborted, Patron::TimeoutError]
+end
+
+ctx.using(session) { |http| http.get('/score') }
+```
+
+Everything is optional. `stop` runs in another thread when the context ends, for any reason, and again every 50 ms until
+the block returns: a resource may forget a stop that came too early. `errors` are what the resource raises when it was
+stopped, and become the error of the context.
+
 ### Contexts inside contexts
 
 `with` makes a context that ends with its parent, or before:
@@ -536,6 +569,39 @@ Ract.context(timeout: 30, values: { request_id: 'a1' }) do |ctx|
   Ract.go { log(audit[:request_id]) }
 end
 ```
+
+`reserve` ends the work some time before its parent, to have time left for something else:
+
+```ruby
+Ract.context(timeout: 5) do |ctx|
+  ctx.with(reserve: 0.5) { |work| fresh_prices(work) }
+rescue Ract::DeadlineExceeded
+  old_prices(ctx) # still has half a second
+end
+```
+
+### Your own
+
+All of these are small classes. `timeout: 5` makes a `Ract::Context::Deadline`, `values:` a `Ract::Context::Values`, `run`
+uses a `Ract::Context::Interrupt`, and a driver is one too. Make your own from `Ract::Context::Layer`, and give it to
+`Ract.context` or `with`:
+
+```ruby
+class Timed < Ract::Context::Layer
+  def initialize(name) = @name = name
+
+  def around
+    start = Time.now
+    yield
+  ensure
+    puts "#{@name}: #{Time.now - start}s"
+  end
+end
+
+ctx.with(Timed.new('score'), timeout: 2) { |c| score(c) }
+```
+
+It can have `around`, `stop` and `errors`, as a driver does, and also `limit(parent)` in seconds, `cause` and `values`.
 
 To stop at a signal: `trap('TERM') { Thread.new { ctx.cancel } }`.
 
@@ -562,6 +628,7 @@ end
 
 - The frozen clock moves contexts, `ctx.sleep` and `Ract.select(after:)`. `task.value(timeout:)` and the rest of Ruby keep the
   real time.
+- It also ends `ctx.run` and `ctx.using`. The timeout of the resource itself stays in real time.
 - `wait_for_sleepers` waits until the task really sleeps. Without it, the time can move too early.
 - There is one clock for the process: do not freeze it in tests that run in parallel threads.
 - A `go` block that calls a method of the test copies the test itself, which fails. Call your classes in it.

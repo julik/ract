@@ -4,15 +4,16 @@ module Ract
   module Broker
     # The contexts of the server. Each one belongs to a chan, its `done`, and has the same id.
     module Contexts
-      Context = Struct.new(:id, :parent, :children, :ends_at, :timer, :cause, :watchers, :outcome)
+      Context = Struct.new(:id, :parent, :children, :ends_at, :timer, :limit, :cause, :watchers, :outcome)
 
       private
 
       # Answers with the time when it ends, or nil, and whether a test stopped the clock.
-      def make_context(port, id, parent_id, timeout, cause)
+      def make_context(port, id, parent_id, limit = nil, cause = nil)
         parent = @contexts[parent_id]
-        own = timeout && (@clock.now + timeout)
-        context = @contexts[id] = Context.new(id, parent, {}, [own, parent&.ends_at].compact.min, nil, cause, [], nil)
+        own = limit && (@clock.now + limit)
+        ends_at = [own, parent&.ends_at].compact.min
+        context = @contexts[id] = Context.new(id, parent, {}, ends_at, nil, limit, cause, [], nil)
 
         parent&.outcome ? finish_context(context, parent.outcome) : follow(context, own)
         answer(port, [context.ends_at, !@clock.stopped.nil?])

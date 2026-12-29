@@ -65,40 +65,48 @@ module Ract
       end
     end
 
+    # How often a layer hears `stop`, and how long its own limit may be ahead of ours, in seconds.
+    AGAIN = 0.05
+    ENDINGS = [Canceled, DeadlineExceeded].freeze
+    private_constant :AGAIN, :ENDINGS
+
     attr_reader :done
 
-    # With a block, cancels the context at the end of the block and returns its value.
-    def self.open(...)
-      context = new(...)
-      return context unless block_given?
+    class << self
+      # With a block, cancels the context at the end of the block and returns its value.
+      def open(*layers, parent: nil, values: nil, **limits, &work)
+        limits = limits.compact
+        layers = [*layers, *(Values.new(values) if values), *(Deadline.new(**limits) if limits.any?)]
+        other = layers.find { !it.is_a?(Layer) }
+        raise ArgumentError, "context: expected a layer, got #{other.class}" if other
 
-      begin
-        yield context
-      ensure
-        context.cancel
+        context = new(parent, layers)
+        return context.wrapped(layers.select(&:wraps?), &work) if work
+        raise ArgumentError, 'context: a layer with around or stop needs a block' if layers.any?(&:wraps?)
+
+        context
       end
+
+      private :new
     end
 
-    def initialize(parent: nil, timeout: nil, deadline: nil, cause: nil, values: {})
-      check_options(timeout, deadline, cause)
-
-      timeout ||= deadline && (deadline - Time.now)
-      @values = Isolate.copy((parent&.values || {}).merge(values), 'the values')
+    def initialize(parent, layers)
+      @values = Isolate.copy(layers.map(&:values).reduce(parent&.values || {}, :merge), 'the values')
       @done = Done.new(parent&.done)
-      @ends_at, @fake = Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, timeout, cause)
+      @ends_at, @fake = Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, *closest(parent, layers))
 
       freeze
     end
 
     # A new context that also stops when this one does. Takes the same options as Ract.context.
-    def with(**, &) = Context.open(parent: self, **, &)
+    def with(*, **, &) = Context.open(*, parent: self, **, &)
 
     # A new context with the same values, that goes on when this one stops.
-    def detach(**, &) = Context.open(values: @values, **, &)
+    def detach(...) = Context.open(Values.new(@values), ...)
 
     # Stops it, and what was made from it. Only the first call counts.
     def cancel(cause = nil)
-      check_cause(cause)
+      Check.cause(cause)
       Broker.report(@done.broker, :cancel_context, @done.id, cause)
 
       self
@@ -108,11 +116,11 @@ module Ract
 
     # Raises Ract::Canceled or Ract::DeadlineExceeded when the context ended. The `cause` of the error says why.
     def check
-      reason, cause = outcome
+      reason, cause, limit = outcome
       return self unless reason
-      raise DeadlineExceeded, 'context deadline exceeded', cause: cause if reason == :deadline
+      raise Canceled, 'context canceled', cause: cause if reason == :canceled
 
-      raise Canceled, 'context canceled', cause: cause
+      raise DeadlineExceeded, "context deadline exceeded after #{limit.to_f.round(3)}s", cause: cause
     end
 
     # The error that `check` raises, or nil.
@@ -177,18 +185,24 @@ module Ract
 
     # Runs a block that knows nothing of contexts, such as an HTTP request, and interrupts it when the context ends.
     # Works as Timeout.timeout does, with the same care: the error can come at any line of the block.
-    def run
-      check
-      runner = Thread.current
-      # Thread#raise forgets the cause that the error already has
-      hook = on_cancel { error.then { |found| runner.raise(found, cause: found.cause) } }
+    def run(&) = wrap(Interrupt.new, &)
 
-      yield
-    ensure
-      hook.wait unless hook.nil? || hook.stop
+    # Yields the resource, and stops what it does when the context ends. How is up to its Driver, or to `stop:`,
+    # the name of a method of the resource or a block that gets the resource.
+    def using(resource, stop: nil)
+      raise ArgumentError, 'using: pass a block' unless block_given?
+
+      wrap(stop ? Stopper.new(resource, stop) : Driver.for(resource)) { yield resource }
     end
 
     def inspect = "#<#{self.class} #{@done.id}>"
+
+    # @api private
+    def wrapped(layers, &work)
+      layers.reverse.reduce(-> { work.call(self) }) { |inner, layer| -> { wrap(layer, &inner) } }.call
+    ensure
+      cancel
+    end
 
     protected
 
@@ -199,6 +213,70 @@ module Ract
     # Only the broker knows the time of a clock that a test moves
     def now = @fake ? Broker.ask(@done.broker, :time) : Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
+    # The shortest limit, in seconds, and why.
+    def closest(parent, layers)
+      limits = layers.filter_map { |layer| layer.limit(parent)&.then { |seconds| [seconds, layer.cause] } }
+
+      limits.min_by(&:first) || [nil, nil]
+    end
+
+    def wrap(layer, &)
+      check
+      layer = layer.on(self)
+      value = nil
+
+      # An interrupt waits while the layer sets up and cleans up. It can only hit the work itself
+      masked(:never) do
+        stopping(layer) { layer.around { value = translating(layer) { masked(:immediate, &) } } }
+      end
+
+      value
+    end
+
+    # Only for the work: an error in the layer itself is a bug in there, and has to stay visible.
+    def translating(layer)
+      yield
+    rescue *layer.errors => e
+      raise if ENDINGS.include?(e.class)
+
+      wait_for_the_end
+      check
+      raise
+    end
+
+    def stopping(layer)
+      return yield unless layer.stops?
+
+      left = Queue.new
+      hook = on_cancel do
+        loop do
+          layer.stop
+          break if left.pop(timeout: AGAIN)
+        end
+      end
+
+      begin
+        yield
+      ensure
+        left << true
+        hook.wait unless hook.stop
+      end
+    end
+
+    # A resource that got our limit can be a bit faster than we are. Waits in real time, for a clock that a test holds
+    # would never get there.
+    def wait_for_the_end
+      return unless remaining&.<(AGAIN)
+
+      tries = (AGAIN / 0.001).to_i
+      tries.times { canceled? ? break : Kernel.sleep(0.001) }
+    end
+
+    # Thread.handle_interrupt passes an argument to its block
+    def masked(timing)
+      Thread.handle_interrupt(ENDINGS.to_h { [it, timing] }) { |_| yield }
+    end
+
     def outcome
       Outcomes.here.of(self) do
         port = Ractor::Port.new
@@ -206,34 +284,6 @@ module Ract
 
         ended || port
       end
-    end
-
-    def check_options(timeout, deadline, cause)
-      raise ArgumentError, 'context: use timeout or deadline, not both' if timeout && deadline
-      raise ArgumentError, 'context: a cause needs a timeout or a deadline' if cause && !timeout && !deadline
-
-      check_deadline(deadline) if deadline
-      check_timeout(timeout) if timeout
-
-      check_cause(cause)
-    end
-
-    def check_deadline(deadline)
-      return if deadline.is_a?(Time)
-
-      raise ArgumentError, "context: the deadline must be a Time, got #{deadline.class}"
-    end
-
-    def check_timeout(timeout)
-      return if timeout.is_a?(Numeric) && timeout.real? && !timeout.to_f.nan?
-
-      raise ArgumentError, "context: the timeout must be a number of seconds, got #{timeout.inspect}"
-    end
-
-    def check_cause(cause)
-      return if cause.nil? || cause.is_a?(Exception)
-
-      raise ArgumentError, "context: the cause must be an error, got #{cause.class}"
     end
   end
 end

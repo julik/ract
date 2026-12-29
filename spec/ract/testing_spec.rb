@@ -178,4 +178,64 @@ RSpec.describe Ract::Testing do
   it 'is not there without its own require' do
     expect(Script.run('p defined?(Ract::Testing)')).to eq("nil\n")
   end
+
+  describe 'layers with a frozen clock' do
+    # Works for five real seconds, unless someone aborts it
+    thing = Class.new do
+      attr_reader :started
+
+      def initialize = (@started = Queue.new) && @stop = Queue.new
+      def abort = @stop << true
+      def work = (@started << true) && @stop.pop(timeout: 5) ? raise(IOError, 'aborted') : :done
+    end
+
+    it 'stops a resource when the time comes' do
+      used = thing.new
+
+      freeze_clock do |clock|
+        context = Ract.context(timeout: 3600)
+        Thread.new { used.started.pop && clock.advance(3600) }
+
+        expect { context.using(used, stop: :abort, &:work) }
+          .to raise_error(Ract::DeadlineExceeded, 'context deadline exceeded after 3600.0s')
+      end
+    end
+
+    it 'interrupts a block when the time comes' do
+      freeze_clock do |clock|
+        started = Queue.new
+        Thread.new { started.pop && clock.advance(60) }
+
+        expect { Ract.context(timeout: 60) { |ctx| ctx.run { (started << true) && sleep(5) } } }
+          .to raise_error(Ract::DeadlineExceeded)
+      end
+    end
+
+    it 'keeps a reserve of the time that the test moves' do
+      freeze_clock do |clock|
+        Ract.context(timeout: 60) do |ctx|
+          clock.advance(20)
+          work = ctx.with(reserve: 10)
+          expect([ctx.remaining, work.remaining]).to eq([40, 30])
+
+          clock.advance(30)
+          expect(work).to have_exceeded_its_deadline
+          expect([ctx.canceled?, ctx.remaining]).to eq([false, 10])
+        end
+      end
+    end
+
+    it 'does not wait forever for a resource that failed just before the end' do
+      freeze_clock do
+        Ract.context(timeout: 0.01) do |ctx|
+          expect { ctx.using(thing.new, stop: :abort) { raise IOError, 'mine' } }.to raise_error(IOError, 'mine')
+        end
+      end
+    end
+
+    it 'leaves no task behind' do
+      expect { Ract.context(timeout: 0.01) { |ctx| ctx.using(thing.new, stop: :abort, &:work) } rescue Ract::Error }
+        .not_to leak_tasks
+    end
+  end
 end
