@@ -40,6 +40,14 @@ RSpec.describe Ract::Context do
       expect(root.cause).to be_a(Ract::Error).and have_attributes(message: 'FileError: closed')
     end
 
+    it 'ends in time even when the cause of its limit cannot be copied' do
+      stub_const('FileError', Class.new(StandardError) { def initialize(text) = (@io = $stdout.class.new(1)) && super })
+      context = Ract.context(timeout: 0.01, cause: FileError.new('slow disk'))
+
+      expect { context.sleep(5) }.to raise_error(Ract::DeadlineExceeded)
+      expect(context.cause).to be_a(Ract::Error).and have_attributes(message: 'FileError: slow disk')
+    end
+
     it 'refuses a cause that is not an error' do
       expect { root.cancel('why') }.to raise_error(ArgumentError, 'context: the cause must be an error, got String')
     end

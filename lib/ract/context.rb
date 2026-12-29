@@ -96,7 +96,7 @@ module Ract
       @ends_at = timer ? timer.first : parent&.ends_at
       @values = Isolate.copy(layers.map(&:values).reduce(parent&.values || {}, :merge), 'the values')
       @done = Done.new(parent&.done)
-      Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, *timer)
+      Broker.report(@done.broker, :make_context, @done.id, parent&.done&.id, *(timer || [nil, nil, nil]))
 
       freeze
     end
@@ -215,11 +215,11 @@ module Ract
 
     def now = Broker::Contexts.now
 
-    # When, why, and after how many seconds. Nil when the parent ends sooner.
+    # When, after how many seconds, and why. Nil when the parent ends sooner.
     def closest(parent, layers)
       timers = layers.filter_map do |layer|
         seconds = layer.limit(parent)
-        [now + seconds, layer.cause, seconds] if seconds
+        [now + seconds, seconds, layer.cause] if seconds
       end
       timer = timers.min_by(&:first)
 
