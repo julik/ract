@@ -7,7 +7,7 @@
 Go in Ruby: parallel blocks, background methods, chans, wait groups and select. No dependencies.
 
 [![CI](https://github.com/thadeu/ract/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/thadeu/ract/actions/workflows/ci.yml)
-[![Gem Version](https://badge.fury.io/rb/ract.svg)](https://badge.fury.io/rb/ract)
+[![Gem Version](https://badge.fury.io/rb/ract.svg?icon=si%3Arubygems)](https://badge.fury.io/rb/ract)
 
 ```ruby
 class SalesReport
@@ -47,6 +47,8 @@ end
 It is optional. In a script, use `require 'ract/global'`. The words are private methods of `Object`, so a method or a
 column of yours with the same name wins. In a gem, prefer `include Ract::Async`, which changes only your class.
 
+**New here?** The [documentation](docs/README.md) teaches Ract step by step, with examples that run.
+
 ## Table of contents
 
 - [Why?](#why)
@@ -65,6 +67,7 @@ column of yours with the same name wins. In a gem, prefer `include Ract::Async`,
   - [Limit how many run together](#limit-how-many-run-together)
   - [Wait group and chan together](#wait-group-and-chan-together)
 - [Select](#select)
+- [Contexts](#contexts)
 - [Rails](#rails)
   - [A page with many slow sources](#a-page-with-many-slow-sources)
   - [Waveforms on every core](#waveforms-on-every-core)
@@ -78,6 +81,7 @@ column of yours with the same name wins. In a gem, prefer `include Ract::Async`,
   - [Reading JSON, next to Go](#reading-json-next-to-go)
 - [Go and Ract](#go-and-ract)
 - [Good to know](#good-to-know)
+- [Contrib](#contrib)
 - [Release](#release)
 
 ## Why?
@@ -238,7 +242,8 @@ end
 
 - The error also goes to stderr at once, as with a Ruby thread, so you see it even when nobody calls `value`.
   `Thread.report_on_exception = false` turns the message off.
-- `Ract.all(tasks, timeout: 5)` and `task.value(timeout: 5)` raise `Ract::TimeoutError`. The work itself goes on.
+- `Ract.all(tasks, timeout: 5)` and `task.value(timeout: 5)` raise `Ract::TimeoutError`. The work itself goes on:
+  to stop it too, use a [context](#contexts).
 
 `defer` runs at the end of the `go` or of the `async def`, even after an error. The last one runs first:
 
@@ -457,16 +462,37 @@ Or with blocks:
 ```ruby
 Ract.select do |on|
   on.take(jobs)   { |job| run(job) }
-  on.send(out, 7) { puts 'sent' }
+  on.put(out, 7)  { puts 'sent' }
   on.after(5)     { puts 'too slow' }
 end
 ```
 
 | | `case/in` | block |
 |---|---|---|
-| Send | `Ract.select([out, 7])`, `in [^out, :sent]` | `on.send(out, 7) { ... }` |
+| Send | `Ract.select([out, 7])`, `in [^out, :sent]` | `on.put(out, 7) { ... }` |
 | Do not wait | `default: true`, `in :default` | `on.default { ... }` |
 | Closed chan | `in { chan: ^jobs, ok: false }` | `on.take(jobs) { \|job, ok\| ... }` |
+
+## Contexts
+
+A context tells many tasks to stop: after a time, or when someone calls `cancel`. With a block, it is also canceled at the
+end of the block, so nobody is left behind:
+
+```ruby
+numbers = Ract.make(:chan)
+
+Ract.context(timeout: 5) do |ctx|
+  4.times { Ract.go { 1.step { |n| ctx.put(numbers, n) } } }
+
+  ctx.each(numbers).find { |n| n > 100 }
+end
+```
+
+`ctx.take`, `ctx.put`, `ctx.each` and `ctx.sleep` raise `Ract::Canceled` or `Ract::DeadlineExceeded` when the context ends.
+A loop that computes calls `ctx.check`. The work has to ask: a `go` block that never uses the context does not stop.
+
+`ctx.with(timeout: 2)` makes a stricter one inside, and `ctx.on_cancel { ... }` stops what knows nothing of contexts.
+[More about contexts](docs/contexts.md).
 
 ## Rails
 
@@ -780,6 +806,12 @@ wg.wait
 | `wg.Go(f)`, `Add`, `Done`, `Wait` | `wg.go { ... }`, `wg.add`, `wg.done`, `wg.wait` |
 | `defer f()` | `defer { ... }` |
 | `select` | `Ract.select` |
+| `context.Background()` | `Ract.context` |
+| `context.WithCancel`, `WithTimeout`, `WithDeadline`, `WithValue` | `ctx.with`, with `timeout:`, `deadline:` or `values:` |
+| `defer cancel()` | the end of the block of `with` |
+| `cancel(cause)`, `context.Cause(ctx)`, `ctx.Err()` | `ctx.cancel(error)`, `ctx.cause`, `ctx.error` |
+| `select` with `case <-ctx.Done()` | `ctx.take(ch)`, `ctx.put(ch, v)`, or `ctx.done` in a `Ract.select` |
+| `context.AfterFunc`, `context.WithoutCancel` | `ctx.on_cancel { ... }`, `ctx.detach` |
 
 ## Good to know
 
@@ -787,6 +819,12 @@ wg.wait
 - Work still running when the program ends is lost. Wait for it with `Ract.all` or `wg.wait`.
 - Some gems with C code do not run in a Ractor, or stop every Ractor while they work. Use `async def` for them, or another process.
 - After a `fork`, make new chans. The ones of the parent raise `Ract::Error`.
+
+## Contrib
+
+Ract stays small. What connects it to another library, or is useful but too specific, goes to
+[ract-contrib](https://github.com/thadeu/ract-contrib), a gem made by the community. It has no contrib yet:
+[propose the first one](https://github.com/thadeu/ract-contrib/issues/new?template=contrib.yml).
 
 ## Release
 
